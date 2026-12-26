@@ -3,8 +3,9 @@
 //! - Input devices: reads `/sys/class/input/event*/device/*` (world-readable without root)
 //!   and optionally issues read-only `EVIOCGABS` ioctls (never grabbing devices) to obtain
 //!   exact kernel touchpad `units/mm` resolution.
-//! - Display logical PPI: queries active compositor (`hyprctl`, `swaymsg`, `niri`) or parses
-//!   connected `/sys/class/drm/*/edid` descriptors, with safe fallback to config / 110 PPI.
+//! - Display logical PPI: queries active compositor (`hyprctl`, `swaymsg`, `niri`,
+//!   `kscreen-doctor`) or parses connected `/sys/class/drm/*/edid` descriptors, with safe
+//!   fallback to config / 110 PPI.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -281,7 +282,8 @@ fn probe_touchpad_resolution(
     )
 }
 
-/// Probe active displays via compositor IPC (`hyprctl`, `swaymsg`, `niri`) or DRM EDID.
+/// Probe active displays via compositor IPC (`hyprctl`, `swaymsg`, `niri`, `kscreen-doctor`) or
+/// DRM EDID.
 pub fn probe_displays() -> Vec<ProbedDisplay> {
     if let Some(displays) = probe_hyprland_monitors() {
         if !displays.is_empty() {
@@ -294,6 +296,11 @@ pub fn probe_displays() -> Vec<ProbedDisplay> {
         }
     }
     if let Some(displays) = probe_niri_outputs() {
+        if !displays.is_empty() {
+            return displays;
+        }
+    }
+    if let Some(displays) = probe_kscreen_outputs() {
         if !displays.is_empty() {
             return displays;
         }
@@ -474,6 +481,64 @@ fn probe_niri_outputs() -> Option<Vec<ProbedDisplay>> {
             logical_ppi,
             focused: displays.is_empty(),
             source: "niri".to_string(),
+        });
+    }
+    Some(displays)
+}
+
+fn probe_kscreen_outputs() -> Option<Vec<ProbedDisplay>> {
+    let out = Command::new("kscreen-doctor").arg("-j").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_kscreen_outputs(&serde_json::from_slice(&out.stdout).ok()?)
+}
+
+/// Parse `kscreen-doctor -j` (KDE Plasma). Modes and physical sizes are both given for the
+/// unrotated panel. The primary output has priority 1.
+fn parse_kscreen_outputs(val: &serde_json::Value) -> Option<Vec<ProbedDisplay>> {
+    let number = |v: &serde_json::Value, key: &str| v.get(key).and_then(|v| v.as_f64());
+    let mut displays = Vec::new();
+    for o in val.get("outputs")?.as_array()? {
+        let flag = |key: &str| o.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+        if !flag("enabled") || !flag("connected") {
+            continue;
+        }
+        let mode_id = o.get("currentModeId");
+        let mode_size = o
+            .get("modes")
+            .and_then(|v| v.as_array())
+            .and_then(|modes| modes.iter().find(|m| m.get("id") == mode_id))
+            .and_then(|m| m.get("size"));
+        let (Some(mode_size), Some(size_mm)) = (mode_size, o.get("sizeMM")) else {
+            continue;
+        };
+        let width = number(mode_size, "width").unwrap_or(0.0);
+        let height = number(mode_size, "height").unwrap_or(0.0);
+        let phys_w = number(size_mm, "width").unwrap_or(0.0);
+        let phys_h = number(size_mm, "height").unwrap_or(0.0);
+        if width <= 0.0 || phys_w <= 0.0 {
+            continue;
+        }
+        let scale = number(o, "scale").unwrap_or(1.0).max(0.1);
+        let logical_w = width / scale;
+        let name = o
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        displays.push(ProbedDisplay {
+            description: name.clone(),
+            name,
+            logical_width_px: logical_w,
+            logical_height_px: height / scale,
+            physical_width_mm: phys_w,
+            physical_height_mm: phys_h,
+            scale,
+            logical_ppi: logical_w / (phys_w / 25.4),
+            focused: number(o, "priority") == Some(1.0),
+            source: "kscreen-doctor".to_string(),
         });
     }
     Some(displays)
@@ -675,5 +740,30 @@ mod tests {
         assert!((h - 2160.0).abs() < 1e-6);
         assert!((w_mm - 700.0).abs() < 1e-6);
         assert!((h_mm - 400.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn kscreen_outputs_use_the_scale_and_skip_disabled_ones() {
+        let val = serde_json::json!({ "outputs": [
+            { "name": "eDP-1", "enabled": true, "connected": true, "scale": 1.5, "priority": 1,
+              "sizeMM": { "width": 326, "height": 211 }, "currentModeId": "1",
+              "modes": [
+                  { "id": "0", "size": { "width": 1920, "height": 1200 } },
+                  { "id": "1", "size": { "width": 2880, "height": 1864 } } ] },
+            { "name": "DP-1", "enabled": false, "connected": true, "scale": 1.0, "priority": 0,
+              "sizeMM": { "width": 600, "height": 340 }, "currentModeId": "0",
+              "modes": [ { "id": "0", "size": { "width": 2560, "height": 1440 } } ] },
+            { "name": "DP-2", "enabled": true, "connected": true, "scale": 1.0, "priority": 2,
+              "sizeMM": { "width": 0, "height": 0 }, "currentModeId": "0",
+              "modes": [ { "id": "0", "size": { "width": 2560, "height": 1440 } } ] }
+        ] });
+        let displays = parse_kscreen_outputs(&val).unwrap();
+        assert_eq!(displays.len(), 1);
+        assert_eq!(displays[0].name, "eDP-1");
+        assert!(displays[0].focused);
+        assert_eq!(displays[0].logical_width_px, 1920.0);
+        assert!((displays[0].logical_ppi - 149.595).abs() < 0.01);
+
+        assert!(parse_kscreen_outputs(&serde_json::json!({})).is_none());
     }
 }
