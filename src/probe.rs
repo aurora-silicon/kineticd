@@ -136,6 +136,8 @@ fn known_touchpad_resolution(vendor: u16, product: u16) -> Option<(f64, &'static
         }
         // Apple Magic Trackpad 1
         (0x004c, 0x030e) | (0x05ac, 0x030e) => Some((45.0, "hardware-db (Apple Magic Trackpad 1)")),
+        // MacBook Air 15-inch (M5): `hid-magicmouse.c` reports 99 units/mm on X.
+        (0x05ac, 0x035c) => Some((99.0, "hardware-db (MacBook Air 15-inch, M5)")),
         _ => None,
     }
 }
@@ -610,6 +612,14 @@ pub fn run_probe(configured_ppi: Option<f64>) -> ProbeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_resolutions_cover_unreadable_event_nodes() {
+        let known = |product| known_touchpad_resolution(0x05ac, product).map(|(res, _)| res);
+        assert_eq!(known(0x0324), Some(47.575));
+        assert_eq!(known(0x035c), Some(99.0));
+        assert_eq!(known(0xffff), None);
+    }
 
     #[test]
     fn bitmask_parses_real_sysfs_values() {
