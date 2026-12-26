@@ -1,0 +1,23 @@
+[package]
+name = "kineticd"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Compositor-agnostic C∞ sigmoid parametric pointer, scroll, and trackpad acceleration engine for Linux"
+license = "MIT"
+repository = "https://github.com/aurora-silicon/kineticd"
+readme = "README.md"
+keywords = ["linux", "wayland", "input", "acceleration", "trackpad"]
+categories = ["command-line-utilities", "hardware-support", "os::linux-apis"]
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

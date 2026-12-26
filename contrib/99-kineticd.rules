@@ -1,0 +1,7 @@
+# Grant members of the `input` group access to /dev/uinput and /dev/input/event*
+# Install to: /etc/udev/rules.d/99-kineticd.rules
+# Then run:
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#   sudo usermod -aG input "$USER"
+KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"
+SUBSYSTEM=="input", KERNEL=="event*", GROUP="input", MODE="0660"
