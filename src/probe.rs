@@ -70,6 +70,24 @@ pub struct ProbeReport {
     pub effective_logical_ppi: f64,
 }
 
+/// Ask the running KWin whether it has custom acceleration curves. `None` if there is no answer.
+pub fn kwin_has_custom_curves(probe: &ProbeReport) -> Option<bool> {
+    let has_property = |event: &str, property: &str| {
+        Command::new("busctl")
+            .args(["--user", "get-property", "org.kde.KWin"])
+            .arg(format!("/org/kde/KWin/InputDevice/{event}"))
+            .args(["org.kde.KWin.InputDevice", property])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    probe.touchpads.iter().chain(&probe.mice).find_map(|dev| {
+        let event = dev.event_node.file_name()?.to_str()?;
+        // Without the curves, KWin knows the device but not this property.
+        has_property(event, "name")
+            .then(|| has_property(event, "supportsPointerAccelerationProfileCustom"))
+    })
+}
+
 /// Convert a hardware input device name into Hyprland's normalized `device[name]` slug.
 ///
 /// Matches Hyprland's `normalizeName`: trims, lowercases, and replaces spaces with `-`.

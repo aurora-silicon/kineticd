@@ -12,7 +12,7 @@ use kineticd::physics::{
     DeviceKind, DEFAULT_MOUSE_SCROLL_SPEED, DEFAULT_MOUSE_SPEED, DEFAULT_TRACKPAD_SCROLL_SPEED,
     DEFAULT_TRACKPAD_SPEED,
 };
-use kineticd::probe::run_probe;
+use kineticd::probe::{kwin_has_custom_curves, run_probe};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -368,6 +368,13 @@ fn cmd_generate(
     let profiles = build_profiles(&cfg, &probe);
     let rendered = render_profiles(&profiles, format)?;
     print!("{rendered}");
+    if format == OutputFormat::Kwin && kwin_has_custom_curves(&probe) == Some(false) {
+        eprintln!(
+            "Warning: the running KWin has no custom acceleration curves (plasma/kwin!6937).\n\
+             Do not add this to kcminputrc: it would take the profile without the curves, and\n\
+             the pointer would be many times too fast."
+        );
+    }
     Ok(())
 }
 
