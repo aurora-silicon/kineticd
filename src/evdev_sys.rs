@@ -202,7 +202,7 @@ pub fn read_event(file: &mut File) -> io::Result<Option<InputEvent>> {
     }
 }
 
-/// Wait up to `timeout_ms` for readable events on a list of raw file descriptors.
+/// Wait up to `timeout_ms` for readable evdev events. A disconnected device ends the poll.
 pub fn poll_fds(fds: &[i32], timeout_ms: i32) -> io::Result<Vec<bool>> {
     let mut pfds: Vec<libc::pollfd> = fds
         .iter()
@@ -223,10 +223,17 @@ pub fn poll_fds(fds: &[i32], timeout_ms: i32) -> io::Result<Vec<bool>> {
         return Err(err);
     }
 
-    Ok(pfds
+    // A removed evdev node keeps reporting HUP and ERR, even with unread
+    // events. Reading it returns ENODEV forever. End the session so the
+    // daemon releases its grabs and the shared virtual pointer.
+    if pfds
         .iter()
-        .map(|p| (p.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0)
-        .collect())
+        .any(|p| p.revents & (libc::POLLHUP | libc::POLLERR) != 0)
+    {
+        return Err(io::Error::from_raw_os_error(libc::ENODEV));
+    }
+
+    Ok(pfds.iter().map(|p| p.revents & libc::POLLIN != 0).collect())
 }
 
 /// Virtual `uinput` pointer device emitting accelerated relative motion, hi-res scroll,
@@ -354,6 +361,26 @@ impl Drop for VirtualPointer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unplug_ends_poll_even_with_another_mouse_ready() {
+        use std::os::unix::net::UnixStream;
+
+        // A closed peer supplies a real POLLHUP without opening input devices.
+        let (mouse, peer) = UnixStream::pair().unwrap();
+        let (other, mut writer) = UnixStream::pair().unwrap();
+        let fds = [mouse.as_raw_fd(), other.as_raw_fd()];
+
+        assert_eq!(poll_fds(&fds, 0).unwrap(), [false, false]);
+        writer.write_all(b"x").unwrap();
+        assert_eq!(poll_fds(&fds, 0).unwrap(), [false, true]);
+
+        drop(peer);
+        for inputs in [&fds[..1], &fds[..]] {
+            let err = poll_fds(inputs, 0).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::ENODEV));
+        }
+    }
 
     #[test]
     fn abi_struct_sizes_match_linux_headers() {
