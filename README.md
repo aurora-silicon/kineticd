@@ -80,7 +80,8 @@ kineticd generate --format hyprland-lua > ~/.config/hypr/kineticd-input.lua
 kineticd generate --format hyprland > ~/.config/hypr/kineticd.conf
 
 # KDE Plasma: device groups with the custom curves, then log in again.
-# Needs a KWin with custom acceleration profiles (plasma/kwin!6937).
+# Only for a KWin with custom acceleration profiles (plasma/kwin!6937). Any other KWin takes
+# the profile without the curves, and the pointer is many times too fast.
 kineticd generate --format kwin >> ~/.config/kcminputrc
 
 # Sway / Niri / raw libinput points / JSON

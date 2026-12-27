@@ -11,7 +11,9 @@ use crate::config::Config;
 use crate::physics::{
     eval_mouse_scroll_gain, eval_pointer_px_per_sec, eval_trackpad_scroll_px_per_sec, DeviceKind,
 };
-use crate::probe::{ProbeReport, ProbedInputDevice, DEFAULT_TRACKPAD_UNITS_PER_MM};
+use crate::probe::{
+    ProbeReport, ProbedDeviceKind, ProbedInputDevice, DEFAULT_TRACKPAD_UNITS_PER_MM,
+};
 
 /// Number of uniform curve sample points emitted for `libinput` custom profiles.
 pub const CURVE_POINTS: usize = 64;
@@ -72,6 +74,17 @@ impl CurveProfile {
     }
 }
 
+/// Curves of one input device for KWin, which configures each device on its own.
+#[derive(Debug, Clone)]
+pub struct KwinDevice {
+    /// Group in `kcminputrc`.
+    pub group: String,
+    /// Resolution that the curves of a trackpad are for.
+    pub units_per_mm: Option<f64>,
+    pub pointer: CurveProfile,
+    pub scroll: CurveProfile,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GeneratedProfiles {
     pub logical_ppi: f64,
@@ -79,20 +92,17 @@ pub struct GeneratedProfiles {
     pub trackpad_tracking_speed: f64,
     pub trackpad_scroll_speed: f64,
     pub trackpad_devices: Vec<String>,
-    /// `kcminputrc` group of every probed touchpad.
-    #[serde(skip)]
-    pub trackpad_kwin_groups: Vec<String>,
     pub trackpad_pointer: CurveProfile,
     pub trackpad_scroll: CurveProfile,
     pub mouse_dpi: f64,
     pub mouse_tracking_speed: f64,
     pub mouse_scroll_speed: f64,
     pub mouse_devices: Vec<String>,
-    /// `kcminputrc` group of every probed mouse.
-    #[serde(skip)]
-    pub mouse_kwin_groups: Vec<String>,
     pub mouse_pointer: CurveProfile,
     pub mouse_scroll: CurveProfile,
+    /// Every probed touchpad and mouse.
+    #[serde(skip)]
+    pub kwin_devices: Vec<KwinDevice>,
 }
 
 fn sample_curve(step: f64, npoints: usize, eval: impl Fn(f64) -> f64) -> CurveProfile {
@@ -117,7 +127,6 @@ pub fn build_profiles(cfg: &Config, probe: &ProbeReport) -> GeneratedProfiles {
         .units_per_mm
         .or_else(|| probe.touchpads.first().and_then(|t| t.units_per_mm))
         .unwrap_or(DEFAULT_TRACKPAD_UNITS_PER_MM);
-    let trackpad_units_per_in = trackpad_units_per_mm * 25.4;
 
     let tp_speed = cfg.trackpad.tracking_speed;
     let tp_scroll_speed = cfg.trackpad.scroll_speed;
@@ -125,15 +134,19 @@ pub fn build_profiles(cfg: &Config, probe: &ProbeReport) -> GeneratedProfiles {
     let ms_speed = cfg.mouse.tracking_speed;
     let ms_scroll = cfg.mouse.scroll_speed;
 
-    let trackpad_pointer = sample_curve(TRACKPAD_STEP, CURVE_POINTS, |speed_in| {
-        let v_ips = (speed_in * 1000.0) / trackpad_units_per_in;
-        eval_pointer_px_per_sec(v_ips, DeviceKind::Trackpad, tp_speed, logical_ppi) / 1000.0
-    });
-
-    let trackpad_scroll = sample_curve(TRACKPAD_STEP, CURVE_POINTS, |speed_in| {
-        let v_ips = (speed_in * 1000.0) / trackpad_units_per_in;
-        eval_trackpad_scroll_px_per_sec(v_ips, tp_scroll_speed, logical_ppi) / 1000.0
-    });
+    let trackpad_curves = |units_per_mm: f64| {
+        let units_per_in = units_per_mm * 25.4;
+        let pointer = sample_curve(TRACKPAD_STEP, CURVE_POINTS, |speed_in| {
+            let v_ips = (speed_in * 1000.0) / units_per_in;
+            eval_pointer_px_per_sec(v_ips, DeviceKind::Trackpad, tp_speed, logical_ppi) / 1000.0
+        });
+        let scroll = sample_curve(TRACKPAD_STEP, CURVE_POINTS, |speed_in| {
+            let v_ips = (speed_in * 1000.0) / units_per_in;
+            eval_trackpad_scroll_px_per_sec(v_ips, tp_scroll_speed, logical_ppi) / 1000.0
+        });
+        (pointer, scroll)
+    };
+    let (trackpad_pointer, trackpad_scroll) = trackpad_curves(trackpad_units_per_mm);
 
     let mouse_pointer = sample_curve(MOUSE_POINTER_STEP, CURVE_POINTS, |speed_in| {
         let v_ips = (speed_in * 1000.0) / ms_dpi;
@@ -162,22 +175,50 @@ pub fn build_profiles(cfg: &Config, probe: &ProbeReport) -> GeneratedProfiles {
         vec!["mouse".to_string()]
     };
 
+    let mut kwin_devices: Vec<KwinDevice> = Vec::new();
+    for dev in probe.touchpads.iter().chain(&probe.mice) {
+        let group = kwin_group(dev);
+        if kwin_devices.iter().any(|d| d.group == group) {
+            continue;
+        }
+        kwin_devices.push(if dev.kind == ProbedDeviceKind::Touchpad {
+            let units_per_mm = cfg
+                .trackpad
+                .units_per_mm
+                .or(dev.units_per_mm)
+                .unwrap_or(DEFAULT_TRACKPAD_UNITS_PER_MM);
+            let (pointer, scroll) = trackpad_curves(units_per_mm);
+            KwinDevice {
+                group,
+                units_per_mm: Some(units_per_mm),
+                pointer,
+                scroll,
+            }
+        } else {
+            KwinDevice {
+                group,
+                units_per_mm: None,
+                pointer: mouse_pointer.clone(),
+                scroll: mouse_scroll.clone(),
+            }
+        });
+    }
+
     GeneratedProfiles {
         logical_ppi,
         trackpad_units_per_mm,
         trackpad_tracking_speed: tp_speed,
         trackpad_scroll_speed: tp_scroll_speed,
         trackpad_devices,
-        trackpad_kwin_groups: dedup_strings(probe.touchpads.iter().map(kwin_group)),
         trackpad_pointer,
         trackpad_scroll,
         mouse_dpi: ms_dpi,
         mouse_tracking_speed: ms_speed,
         mouse_scroll_speed: ms_scroll,
         mouse_devices,
-        mouse_kwin_groups: dedup_strings(probe.mice.iter().map(kwin_group)),
         mouse_pointer,
         mouse_scroll,
+        kwin_devices,
     }
 }
 
@@ -389,35 +430,32 @@ fn render_kwin(p: &GeneratedProfiles) -> String {
     let mut out = String::new();
     out.push_str("# Generated by kineticd (C∞ generalized Hill/Richards sigmoid curves)\n");
     out.push_str(&format!(
-        "# Calibration: logical_ppi={:.2}, trackpad={:.3} units/mm (speed={:.2}, scroll={:.2}), mouse={} DPI (speed={:.2}, scroll={:.2})\n",
+        "# Calibration: logical_ppi={:.2}, trackpad (speed={:.2}, scroll={:.2}), mouse={} DPI (speed={:.2}, scroll={:.2})\n",
         p.logical_ppi,
-        p.trackpad_units_per_mm,
         p.trackpad_tracking_speed,
         p.trackpad_scroll_speed,
         p.mouse_dpi,
         p.mouse_tracking_speed,
         p.mouse_scroll_speed,
     ));
-    out.push_str("# Append to ~/.config/kcminputrc and log in again. Needs a KWin with custom\n");
-    out.push_str("# acceleration profiles (plasma/kwin!6937); an older KWin ignores these keys.\n");
+    out.push_str(
+        "# Append to ~/.config/kcminputrc and log in again. Only for a KWin with custom\n",
+    );
+    out.push_str("# acceleration profiles (plasma/kwin!6937). Any other KWin takes the profile\n");
+    out.push_str("# without the curves, and the pointer is many times too fast.\n");
 
-    let devices = [
-        (
-            &p.trackpad_kwin_groups,
-            &p.trackpad_pointer,
-            &p.trackpad_scroll,
-        ),
-        (&p.mouse_kwin_groups, &p.mouse_pointer, &p.mouse_scroll),
-    ];
-    for (groups, pointer, scroll) in devices {
-        for group in groups {
-            // 4 = LIBINPUT_CONFIG_ACCEL_PROFILE_CUSTOM
-            out.push_str(&format!(
-                "\n{group}\nPointerAccelerationProfile=4\nPointerAccelerationCustomPointsMotion={}\nPointerAccelerationCustomPointsScroll={}\nScrollFactor=1\n",
-                pointer.format_kwin_points(),
-                scroll.format_kwin_points(),
-            ));
+    for dev in &p.kwin_devices {
+        out.push('\n');
+        if let Some(units_per_mm) = dev.units_per_mm {
+            out.push_str(&format!("# trackpad={units_per_mm:.3} units/mm\n"));
         }
+        // 4 = LIBINPUT_CONFIG_ACCEL_PROFILE_CUSTOM
+        out.push_str(&format!(
+            "{}\nPointerAccelerationProfile=4\nPointerAccelerationCustomPointsMotion={}\nPointerAccelerationCustomPointsScroll={}\nScrollFactor=1\n",
+            dev.group,
+            dev.pointer.format_kwin_points(),
+            dev.scroll.format_kwin_points(),
+        ));
     }
 
     out
@@ -443,7 +481,6 @@ fn render_libinput_points(p: &GeneratedProfiles) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::ProbedDeviceKind;
 
     fn test_probe() -> ProbeReport {
         ProbeReport {
@@ -533,6 +570,50 @@ mod tests {
             is_buttonpad: false,
             readable: false,
         }
+    }
+
+    #[test]
+    fn kwin_curves_fit_the_resolution_of_each_trackpad() {
+        let mut built_in = test_device("Built-in", ProbedDeviceKind::Touchpad);
+        built_in.units_per_mm = Some(99.0);
+        let mut magic = test_device("Magic Trackpad", ProbedDeviceKind::Touchpad);
+        magic.units_per_mm = Some(47.575);
+        let unknown = test_device("Unknown", ProbedDeviceKind::Touchpad);
+        let mut probe = test_probe();
+        // The same device twice, as with two event nodes, is one group.
+        probe.touchpads = vec![built_in, magic.clone(), magic, unknown];
+
+        let mut cfg = Config::default();
+        let units = |cfg: &Config| -> Vec<Option<f64>> {
+            let profiles = build_profiles(cfg, &probe);
+            profiles
+                .kwin_devices
+                .iter()
+                .map(|d| d.units_per_mm)
+                .collect()
+        };
+        assert_eq!(
+            units(&cfg),
+            [
+                Some(99.0),
+                Some(47.575),
+                Some(DEFAULT_TRACKPAD_UNITS_PER_MM)
+            ]
+        );
+
+        // Every curve is the one that its device gets as the only one.
+        let all = build_profiles(&cfg, &probe).kwin_devices;
+        for (dev, probed) in all.iter().zip([0, 1, 3]) {
+            let mut alone = test_probe();
+            alone.touchpads = vec![probe.touchpads[probed].clone()];
+            let alone = build_profiles(&cfg, &alone);
+            assert_eq!(dev.pointer.points, alone.trackpad_pointer.points);
+            assert_eq!(dev.scroll.points, alone.trackpad_scroll.points);
+        }
+        assert_ne!(all[0].pointer.points, all[1].pointer.points);
+
+        cfg.trackpad.units_per_mm = Some(60.0);
+        assert_eq!(units(&cfg), [Some(60.0); 3]);
     }
 
     #[test]
