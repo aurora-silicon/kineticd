@@ -21,6 +21,9 @@ use crate::evdev_sys::{
 /// Default fallback touchpad resolution (units/mm) if neither kernel ioctl nor known-device table matches.
 pub const DEFAULT_TRACKPAD_UNITS_PER_MM: f64 = 47.575;
 
+pub(crate) const FALLBACK_RESOLUTION_SOURCE: &str =
+    "fallback (add user to 'input' group for live EVIOCGABS)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProbedDeviceKind {
@@ -173,8 +176,12 @@ fn read_hex_u16(path: &Path) -> u16 {
 
 /// Scan `/sys/class/input/event*` for touchpads and mice without grabbing any device.
 pub fn probe_input_devices() -> Vec<ProbedInputDevice> {
+    probe_input_devices_in(Path::new("/sys/class/input"), Path::new("/dev/input"))
+}
+
+fn probe_input_devices_in(sys: &Path, input: &Path) -> Vec<ProbedInputDevice> {
     let mut entries: Vec<(u32, PathBuf)> = Vec::new();
-    let Ok(dir) = fs::read_dir("/sys/class/input") else {
+    let Ok(dir) = fs::read_dir(sys) else {
         return Vec::new();
     };
 
@@ -226,6 +233,13 @@ pub fn probe_input_devices() -> Vec<ProbedInputDevice> {
         let has_hi_res_wheel = sysfs_bitmask_has_bit(&rel_mask, REL_WHEEL_HI_RES as usize);
         let has_kbd_keys = has_keyboard_alpha_keys(&key_mask);
 
+        // Bolt advertises a complete touchpad on the generic receiver even
+        // with only a mouse paired (#4). Its mouse shares the USB ID.
+        const LOGITECH_BOLT: (u16, u16) = (0x046d, 0xc548);
+        if (vendor, product) == LOGITECH_BOLT && name == "Logitech USB Receiver" && !has_rel_xy {
+            continue;
+        }
+
         let kind = if (has_mt_xy || (has_abs_xy && has_finger)) && (!is_direct || is_pointer) {
             ProbedDeviceKind::Touchpad
         } else if has_rel_xy && has_btn_left && !has_kbd_keys {
@@ -234,7 +248,7 @@ pub fn probe_input_devices() -> Vec<ProbedInputDevice> {
             continue;
         };
 
-        let event_node = PathBuf::from(format!("/dev/input/event{num}"));
+        let event_node = input.join(format!("event{num}"));
         let readable = fs::File::open(&event_node).is_ok();
 
         let (units_per_mm, resolution_source) = if kind == ProbedDeviceKind::Touchpad {
@@ -298,7 +312,7 @@ fn probe_touchpad_resolution(
 
     (
         Some(DEFAULT_TRACKPAD_UNITS_PER_MM),
-        Some("fallback (add user to 'input' group for live EVIOCGABS)".to_string()),
+        Some(FALLBACK_RESOLUTION_SOURCE.to_string()),
     )
 }
 
@@ -695,6 +709,76 @@ pub fn run_probe(configured_ppi: Option<f64>) -> ProbeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bolt_receiver_does_not_supply_a_trackpad_profile() {
+        use crate::{config::Config, generate::build_profiles};
+
+        // The generic receiver exposes MT axes and BTN_TOOL_FINGER
+        // even with only a mouse paired. Keep real event devices out of this test.
+        let root = std::env::temp_dir().join(format!("kineticd-input-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let bolt = ("046d", "c548");
+        let mt = ("6e0800001000003", "0", "e520 10000 0 0 0 0");
+        let mouse = ("0", "1943", "1f0000 0 0 0 0");
+        let pad = ("673800001000003", "0", "0");
+        let nodes = [
+            ("Logitech USB Receiver", bolt, mt),
+            ("Logitech USB Receiver Mouse", bolt, mouse),
+            ("Apple MTP multi-touch", ("05ac", "035c"), pad),
+            ("Other touchpad", ("1234", "abcd"), mt),
+        ];
+        for (event, (name, (vendor, product), (abs, rel, key))) in nodes.into_iter().enumerate() {
+            let dir = root.join(format!("event{event}/device"));
+            fs::create_dir_all(dir.join("id")).unwrap();
+            fs::create_dir(dir.join("capabilities")).unwrap();
+            for (file, value) in [
+                ("name", name),
+                ("id/vendor", vendor),
+                ("id/product", product),
+                ("capabilities/abs", abs),
+                ("capabilities/rel", rel),
+                ("capabilities/key", key),
+            ] {
+                fs::write(dir.join(file), value).unwrap();
+            }
+        }
+
+        let devices = probe_input_devices_in(&root, &root.join("input"));
+        fs::remove_dir_all(&root).unwrap();
+        let (touchpads, mice) = devices
+            .into_iter()
+            .partition(|d| d.kind == ProbedDeviceKind::Touchpad);
+        let mut report = ProbeReport {
+            touchpads,
+            mice,
+            displays: vec![],
+            effective_logical_ppi: 110.0,
+        };
+        let mut cfg = Config::default();
+        let profiles = build_profiles(&cfg, &report);
+        assert_eq!(
+            profiles.trackpad_devices,
+            ["apple-mtp-multi-touch", "other-touchpad"]
+        );
+        assert_eq!(profiles.mouse_devices, ["logitech-usb-receiver-mouse"]);
+        assert_eq!(profiles.kwin_devices.len(), 3);
+        assert!(profiles
+            .kwin_devices
+            .iter()
+            .all(|d| !d.group.ends_with("[Logitech USB Receiver]")));
+        assert_eq!(profiles.trackpad_units_per_mm, 99.0);
+        report.touchpads.reverse();
+        assert_eq!(build_profiles(&cfg, &report).trackpad_units_per_mm, 99.0);
+        report.touchpads.reverse();
+        cfg.trackpad.device_names = vec!["other-touchpad".into()];
+        assert_eq!(
+            build_profiles(&cfg, &report).trackpad_units_per_mm,
+            DEFAULT_TRACKPAD_UNITS_PER_MM
+        );
+        cfg.trackpad.units_per_mm = Some(75.0);
+        assert_eq!(build_profiles(&cfg, &report).trackpad_units_per_mm, 75.0);
+    }
 
     #[test]
     fn known_resolutions_cover_unreadable_event_nodes() {
