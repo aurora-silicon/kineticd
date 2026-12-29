@@ -131,6 +131,14 @@ Pointer `tracking_speed` and trackpad `scroll_speed` use a continuous normalized
 - `0.5` — ergonomic default (`5.8x` trackpad pointer ceiling, `5.2x` mouse pointer ceiling, `4.2x` trackpad scroll ceiling)
 - `1.0` — high-speed flick ceiling (`12.0x` trackpad pointer, `11.5x` mouse pointer, `8.0x` trackpad scroll)
 
+### Mouse DPI (`[mouse] dpi`)
+
+Mouse hardware DPI is **not** auto-detected (defaults to `1600.0`). Set `[mouse] dpi` to match your mouse's actual hardware DPI. `kineticd` divides raw mouse counts by `dpi` to convert counts into physical inches, so setting `dpi` higher than your mouse's actual hardware DPI slows pointer movement, while setting it lower speeds pointer movement up.
+
+### Multi-Monitor Logical PPI (`[display] logical_ppi`)
+
+When `[display]` overrides are left commented out, `kineticd` auto-detects logical PPI from your compositor or DRM EDID. On multi-monitor setups where displays have differing logical PPIs, pin `[display] logical_ppi` (or both `logical_width_px` and `width_mm`) to a consistent value so generated curves do not shift based on which monitor is selected. Because `[display]` applies to both mouse and trackpad curves, adjust `[trackpad] tracking_speed` if the pinned PPI changes trackpad speed from what you prefer.
+
 ---
 
 ## Clean-Room Notice & Trademarks

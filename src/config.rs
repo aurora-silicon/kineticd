@@ -28,7 +28,9 @@ pub struct DisplayConfig {
     pub logical_width_px: Option<f64>,
     /// Override physical screen width in millimeters (auto-detected if omitted).
     pub width_mm: Option<f64>,
-    /// Override logical display PPI directly (takes precedence over width_px / width_mm).
+    /// Override logical display PPI directly (takes precedence over `logical_width_px` / `width_mm`).
+    /// Pin this (or `logical_width_px` + `width_mm`) on multi-monitor setups with differing PPIs
+    /// so generated curves do not shift based on monitor selection. Applies to both mouse and trackpad.
     pub logical_ppi: Option<f64>,
 }
 
@@ -81,7 +83,9 @@ impl Default for TrackpadConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MouseConfig {
-    /// Physical mouse hardware DPI (counts per inch). Default `1600`.
+    /// Physical mouse hardware DPI (counts per inch). Not auto-detected; default `1600`.
+    /// `kineticd` divides counts by `dpi` to convert counts into physical inches, so setting `dpi`
+    /// higher than the mouse's actual hardware DPI slows pointer movement and lower speeds it up.
     pub dpi: f64,
     /// Normalized mouse pointer tracking speed (`0.0..=1.0`, default `0.5`).
     pub tracking_speed: f64,
@@ -178,49 +182,7 @@ impl Config {
 
     /// Return a richly documented default `config.toml` template.
     pub fn example_toml() -> &'static str {
-        r#"# kineticd configuration — clean-room C∞ sigmoid pointer & scroll acceleration
-#
-# Normalized tracking/scroll speed scale (`0.0..=1.0`):
-#   - 0.0 = flat 1.0x (no acceleration)
-#   - 0.5 = ergonomic default (trackpad 5.8x ceiling, mouse 5.2x ceiling, scroll 4.2x ceiling)
-#   - 1.0 = maximum acceleration (trackpad 12.0x ceiling, mouse 11.5x ceiling, scroll 8.0x ceiling)
-
-[display]
-# Leave commented to auto-detect logical PPI from Hyprland/Sway/Niri or DRM EDID.
-# logical_width_px = 2880.0
-# width_mm = 700.0
-# logical_ppi = 104.5
-
-[trackpad]
-tracking_speed = 0.5
-scroll_speed = 0.5
-# Leave commented to auto-detect from kernel EVIOCGABS / hardware table (e.g. 47.575 units/mm).
-# units_per_mm = 47.575
-# device_names = ["your-touchpad-slug"]
-
-[mouse]
-dpi = 1600.0
-tracking_speed = 0.5
-scroll_speed = 0.8
-# device_names = ["razer-razer-basilisk-v3-x-hyperspeed"]
-
-[daemon]
-# Explicit list of pointer devices to intercept in `kineticd daemon` mode.
-# Entries can be `/dev/input/eventN` paths or case-insensitive device name substrings.
-# Keyboards and non-pointer devices are NEVER grabbed even if a substring matches.
-# Run `kineticd probe` to list detected devices.
-devices = []
-virtual_device_name = "kineticd Virtual Pointer"
-
-# Multi-frame velocity tracker parameters (eliminates single-packet dt spikes)
-velocity_window_ms = 32.0
-min_window_ms = 8.0
-velocity_ema_tau_ms = 14.0
-idle_timeout_ms = 60.0
-
-# 1.0 matches compositor `flat` acceleration profile (1 uinput count = 1 logical px)
-output_scale = 1.0
-"#
+        include_str!("../config/kineticd.toml.example")
     }
 
     /// Write the documented example config to `path`, creating parent directories as needed.
@@ -244,6 +206,15 @@ output_scale = 1.0
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn example_toml_matches_config_file() {
+        assert_eq!(
+            Config::example_toml(),
+            include_str!("../config/kineticd.toml.example")
+        );
+        let _: Config = toml::from_str(Config::example_toml()).unwrap();
+    }
 
     #[test]
     fn example_toml_parses_cleanly() {

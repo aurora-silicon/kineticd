@@ -6,7 +6,10 @@
 #   - 1.0 = maximum acceleration (trackpad 12.0x ceiling, mouse 11.5x ceiling, scroll 8.0x ceiling)
 
 [display]
-# Leave commented to auto-detect logical PPI from Hyprland/Sway/Niri or DRM EDID.
+# Leave commented to auto-detect logical PPI from Hyprland/Sway/Niri/KWin or DRM EDID.
+# On multi-monitor setups with differing PPIs, pin `logical_ppi` (or `logical_width_px` + `width_mm`)
+# so generated curves do not shift depending on which monitor is selected. Note that this value
+# applies to both mouse and trackpad curves; adjust `[trackpad] tracking_speed` if needed.
 # logical_width_px = 2880.0
 # width_mm = 700.0
 # logical_ppi = 104.5
@@ -19,6 +22,9 @@ scroll_speed = 0.5
 # device_names = ["your-touchpad-slug"]
 
 [mouse]
+# Mouse hardware DPI is not auto-detected; set this to match your mouse's actual sensor DPI.
+# kineticd divides raw counts by `dpi` to convert counts into physical inches, so setting `dpi`
+# higher than the hardware DPI slows pointer movement and setting it lower speeds it up.
 dpi = 1600.0
 tracking_speed = 0.5
 scroll_speed = 0.8
