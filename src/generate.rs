@@ -13,6 +13,7 @@ use crate::physics::{
 };
 use crate::probe::{
     ProbeReport, ProbedDeviceKind, ProbedInputDevice, DEFAULT_TRACKPAD_UNITS_PER_MM,
+    FALLBACK_RESOLUTION_SOURCE,
 };
 
 /// Number of uniform curve sample points emitted for `libinput` custom profiles.
@@ -125,7 +126,17 @@ pub fn build_profiles(cfg: &Config, probe: &ProbeReport) -> GeneratedProfiles {
     let trackpad_units_per_mm = cfg
         .trackpad
         .units_per_mm
-        .or_else(|| probe.touchpads.first().and_then(|t| t.units_per_mm))
+        .or_else(|| {
+            // One profile serves all selected pads. Do not let an earlier
+            // uncalibrated input hide a real resolution on another pad.
+            let names = &cfg.trackpad.device_names;
+            probe
+                .touchpads
+                .iter()
+                .filter(|t| names.is_empty() || names.contains(&t.hyprland_name))
+                .filter(|t| t.resolution_source.as_deref() != Some(FALLBACK_RESOLUTION_SOURCE))
+                .find_map(|t| t.units_per_mm)
+        })
         .unwrap_or(DEFAULT_TRACKPAD_UNITS_PER_MM);
 
     let tp_speed = cfg.trackpad.tracking_speed;
